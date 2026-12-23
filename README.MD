@@ -8,6 +8,7 @@ Instead of manually scrolling through job boards, this script runs in the backgr
 
 * **Discord Webhook Integration:** Delivers rich, formatted job alerts directly to Discord. Scores are color-coded (Green for great matches, Yellow for okay, Red for poor) for instant visual triage.
 * **Automated Scraping:** Uses [JobSpy](https://github.com/Bunsly/JobSpy) to pull job postings across major platforms (LinkedIn and Indeed) simultaneously.
+* **Local Sources:** Checks Cluj early-career jobs on Hipo.ro and juniors.ro, plus the career sites of Bosch, Endava, Accesa and Frequentis. Add more companies that use SmartRecruiters in `smartrecruiters_companies`.
 * **AI-Powered Scoring:** Integrates with the Gemini API to analyze job descriptions against a highly customizable candidate profile.
 * **Centralized Configuration:** A single `CONFIG` dictionary at the top of the script makes it incredibly easy to change search terms, locations, and your personal resume prompt.
 * **Local Tracking:** Uses a local SQLite database to store listings, preventing duplicate Discord pings for jobs you've already seen.

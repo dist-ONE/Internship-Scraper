@@ -1,4 +1,5 @@
 python-jobspy>=1.2.0
 pandas
 requests
+beautifulsoup4
 google-genai

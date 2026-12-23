@@ -1,4 +1,5 @@
 import os
+import re
 import time
 import json
 import sqlite3
@@ -8,6 +9,8 @@ from google import genai
 from google.genai import types
 from jobspy import scrape_jobs
 
+from sources import fetch_direct_jobs
+
 CONFIG = {
     # Scraper Settings
     "search_terms": "internship software",
@@ -15,6 +18,9 @@ CONFIG = {
     "indeed_country": "romania",
     "platforms": ["linkedin", "indeed"],
     "max_results": 15,
+    "city": "Cluj-Napoca",
+    "smartrecruiters_companies": ["BoschGroup", "Endava", "ACCESA", "Frequentis"],
+    "repost_days": 60,
     
     "candidate_profiles": {
         "Serban": """
@@ -48,15 +54,48 @@ class JobDatabase:
                 date_found TIMESTAMP DEFAULT CURRENT_TIMESTAMP
             )
         ''')
+        self.cursor.execute('''
+            CREATE TABLE IF NOT EXISTS posted_titles (
+                job_key TEXT PRIMARY KEY,
+                date_posted TIMESTAMP DEFAULT CURRENT_TIMESTAMP
+            )
+        ''')
         self.conn.commit()
+
+    @staticmethod
+    def _job_key(title, company):
+        if pd.isna(title) or pd.isna(company):
+            return None
+        title_words = re.findall(r"\w+", str(title).lower())
+        company_words = [w for w in re.findall(r"\w+", str(company).lower()) if w not in ("robert", "sc", "the")]
+        if not title_words or not company_words:
+            return None
+        return f"{' '.join(title_words)}|{company_words[0]}"
 
     def job_exists(self, job_url: str) -> bool:
         self.cursor.execute("SELECT 1 FROM posted_jobs WHERE job_url = ?", (job_url,))
         return self.cursor.fetchone() is not None
 
-    def mark_job_posted(self, job_url: str):
-        self.cursor.execute("INSERT INTO posted_jobs (job_url) VALUES (?)", (job_url,))
+    def known_urls(self) -> set:
+        return {row[0] for row in self.cursor.execute("SELECT job_url FROM posted_jobs")}
+
+    def is_repost(self, title, company) -> bool:
+        self.cursor.execute(
+            "SELECT 1 FROM posted_titles WHERE job_key = ? AND date_posted >= datetime('now', ?)",
+            (self._job_key(title, company), f"-{CONFIG['repost_days']} days")
+        )
+        return self.cursor.fetchone() is not None
+
+    def mark_url_seen(self, job_url: str):
+        self.cursor.execute("INSERT OR IGNORE INTO posted_jobs (job_url) VALUES (?)", (job_url,))
         self.conn.commit()
+
+    def mark_job_posted(self, job_url: str, title, company):
+        self.mark_url_seen(job_url)
+        key = self._job_key(title, company)
+        if key:
+            self.cursor.execute("INSERT OR REPLACE INTO posted_titles (job_key) VALUES (?)", (key,))
+            self.conn.commit()
 
 class AIEvaluator:
     def __init__(self, api_key: str):
@@ -209,21 +248,30 @@ def run_scraper():
         )
     except Exception as e:
         print(f"Scraper error: {e}")
-        return
+        jobs = pd.DataFrame()
 
-    if jobs.empty:
+    print("Checking company websites and local job boards...")
+    listings = jobs.to_dict('records') + fetch_direct_jobs(
+        CONFIG['city'], CONFIG['smartrecruiters_companies'], db.known_urls().__contains__
+    )
+
+    if not listings:
         print("No jobs found this run.")
         return
 
-    print(f"Found {len(jobs)} jobs. Checking against database...")
+    print(f"Found {len(listings)} jobs. Checking against database...")
     
     new_jobs_count = 0
-    for _, row in jobs.iterrows():
+    for row in listings:
         job_url = row.get('job_url')
         if pd.isna(job_url) or not job_url:
             continue
             
         if db.job_exists(job_url):
+            continue
+
+        if db.is_repost(row.get('title'), row.get('company')):
+            db.mark_url_seen(job_url)
             continue
             
         new_jobs_count += 1
@@ -236,7 +284,7 @@ def run_scraper():
         ai_evals = ai.evaluate_fit(title, str(description))
         
         if discord.send_job_alert(row, ai_evals):
-            db.mark_job_posted(job_url)
+            db.mark_job_posted(job_url, row.get('title'), row.get('company'))
             scores = ", ".join(f"{name}: {ev.get('score', 0)}" for name, ev in ai_evals.items())
             print(f"Sent to Discord (Scores: {scores})")
             
