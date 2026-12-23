@@ -15,14 +15,23 @@ CONFIG = {
     "platforms": ["linkedin", "indeed", "glassdoor"],
     "max_results": 15,
     
-    "candidate_profile": """
-    - Education: Second-year Artificial Intelligence student at Babeș-Bolyai University. Informatics olympiad award winner.
-    - Languages: Python, C, C++, JavaScript, Luau, Bash.
-    - Software Engineering & Architecture: Backend API development (FastAPI, REST), Data Engineering (ETL, pandas, SQLite, Web Scraping), Infrastructure (Docker, Linux, Git), and Game Development (client-server networks, custom physics, Roblox Knit framework).
-    - AI & Machine Learning: Generative AI workflows, Large Language Models (Gemini, Ollama), NLP, Vector Databases (ChromaDB), RAG pipelines, and Semantic Search algorithms.
-    - Spatial & Algorithms: Live GTFS real-time integration, OSRM dynamic routing, NetworkX graph algorithms, 1D projection mathematics, and Web GIS map rendering (Leaflet.js).
-    - Notable Projects: 'ClujPulse' (Real-time public transit map visualizer using FastAPI & Docker), 'GitRecall' (Local AI-powered CLI Git assistant), 'Internship Scraper' (Automated NLP job evaluator pipeline), 'CADPilot' (AI 3D model generator, Top 80 InnovationLabs), and 'OverEngineered' (Multiplayer party game, Project Lead managing a team of 8).
-    """,
+    "candidate_profiles": {
+        "Serban": """
+        - Education: Second-year Artificial Intelligence student at Babeș-Bolyai University. Informatics olympiad award winner.
+        - Languages: Python, C, C++, JavaScript, Luau, Bash, ASM, Java.
+        - Software Engineering & Architecture: Backend API development (FastAPI, REST), Data Engineering (ETL, pandas, SQLite, Web Scraping), Infrastructure (Docker, Linux, Git), and Game Development (client-server networks, custom physics, Roblox Knit framework).
+        - AI & Machine Learning: Generative AI workflows, Large Language Models (Gemini, Ollama), NLP, Vector Databases (ChromaDB), RAG pipelines, and Semantic Search algorithms.
+        - Spatial & Algorithms: Live GTFS real-time integration, OSRM dynamic routing, NetworkX graph algorithms, 1D projection mathematics, and Web GIS map rendering (Leaflet.js).
+        - Notable Projects: 'ClujPulse' (Real-time public transit map visualizer using FastAPI & Docker), 'GitRecall' (Local AI-powered CLI Git assistant), 'Internship Scraper' (Automated NLP job evaluator pipeline), 'CADPilot' (AI 3D model generator, Top 80 InnovationLabs), and 'OverEngineered' (Multiplayer party game, Project Lead managing a team of 8).
+        """,
+        "Alexia": """
+        - Education: Second-year Artificial Intelligence student at Babeș-Bolyai University.
+        - Experience: No professional experience yet; looking for a first internship.
+        - Languages: Python, C, C++, Bash, ASM, Java.
+        - Core Engineering: Algorithms and optimization (metaheuristics: ant colony, genetic algorithms, simulated annealing, tabu search, hill climbing with 2-opt), data structures, lossless compression and bit-level file formats, CLI tools, Pygame visualization.
+        - Notable Projects: 'TSP' (interactive Traveling Salesperson solver on the Berlin52 benchmark with five metaheuristics and real-time route visualization) and 'Huffman_Encoder_Decoder' (C++ Huffman file compressor/decompressor with custom file header and tree serialization).
+        """,
+    },
     
     "webhook_delay": 2.0,
     "snippet_max_length": 350
@@ -54,18 +63,21 @@ class AIEvaluator:
         self.model_name = 'gemini-3.6-flash'
 
     def evaluate_fit(self, title: str, description: str) -> dict:
+        profiles = CONFIG['candidate_profiles']
+        profiles_text = "\n".join(f'Candidate "{name}":\n{text}' for name, text in profiles.items())
         prompt = f"""
-        You are an expert technical recruiter evaluating an internship opportunity for a specific candidate.
+        You are an expert technical recruiter evaluating an internship opportunity for several candidates.
+        Evaluate each candidate independently.
         
-        Candidate Profile:
-        {CONFIG['candidate_profile']}
+        {profiles_text}
         
         Job Title: {title}
         Job Description: {description}
         
-        Evaluate the match. Return a JSON object with exactly two keys:
-        - "score": An integer from 1 to 10 representing how well the candidate's skills and level match the job.
-        - "reason": A single, concise sentence explaining the score based on the candidate's specific background.
+        Return a JSON object whose keys are exactly the candidate names ({", ".join(f'"{n}"' for n in profiles)}).
+        Each value is an object with exactly two keys:
+        - "score": An integer from 1 to 10 representing how well that candidate's skills and level match the job.
+        - "reason": A single, concise sentence explaining the score based on that candidate's specific background.
         """
         
         for attempt in range(3):
@@ -77,10 +89,16 @@ class AIEvaluator:
                 )
 
                 if not response.text:
-                    return {"score": 0, "reason": "No response from AI model."}
+                    return self._fallback("No response from AI model.")
                 
                 result = json.loads(response.text)
-                return result if isinstance(result, dict) else {"score": 0, "reason": "Invalid JSON format."}
+                if not isinstance(result, dict):
+                    return self._fallback("Invalid JSON format.")
+                return {
+                    name: result[name] if isinstance(result.get(name), dict)
+                    else {"score": 0, "reason": "Missing from AI response."}
+                    for name in profiles
+                }
                 
             except Exception as e:
                 error_msg = str(e)
@@ -90,9 +108,13 @@ class AIEvaluator:
                     time.sleep(sleep_time)
                 else:
                     print(f"Gemini Error: {e}")
-                    return {"score": 0, "reason": "Could not generate AI score due to API error."}
+                    return self._fallback("Could not generate AI score due to API error.")
 
-        return {"score": 0, "reason": "Evaluation failed after retries."}
+        return self._fallback("Evaluation failed after retries.")
+
+    @staticmethod
+    def _fallback(reason: str) -> dict:
+        return {name: {"score": 0, "reason": reason} for name in CONFIG['candidate_profiles']}
 
 class DiscordWebhook:
     def __init__(self, webhook_url: str):
@@ -110,13 +132,24 @@ class DiscordWebhook:
     def _clean_val(self, val, default="Unknown"):
         return default if pd.isna(val) or not val else str(val)
 
-    def send_job_alert(self, job_row: pd.Series, ai_eval: dict) -> bool:
+    @staticmethod
+    def _score(evaluation: dict) -> int:
+        try:
+            return int(evaluation.get('score', 0))
+        except (TypeError, ValueError):
+            return 0
+
+    def send_job_alert(self, job_row: pd.Series, ai_evals: dict) -> bool:
         title = self._clean_val(job_row.get('title'), 'Unknown Title')
         job_url = str(job_row.get('job_url'))
         desc = self._clean_val(job_row.get('description'), 'No description available.')
         
-        score = int(ai_eval.get('score', 0))
-        color = self._get_color_for_score(score)
+        scores = {name: self._score(ev) for name, ev in ai_evals.items()}
+        color = self._get_color_for_score(max(scores.values(), default=0))
+        score_tag = " | ".join(f"{name} {score}/10" for name, score in scores.items())
+        analysis = "\n".join(
+            f"**{name} ({scores[name]}/10):** {ev.get('reason', 'N/A')}" for name, ev in ai_evals.items()
+        )
         
         if len(desc) > CONFIG['snippet_max_length']:
             desc = desc[:CONFIG['snippet_max_length']].rsplit(' ', 1)[0] + "..."
@@ -133,9 +166,9 @@ class DiscordWebhook:
 
         payload = {
             "embeds": [{
-                "title": f"[{score}/10] {title}",
+                "title": f"[{score_tag}] {title}"[:256],
                 "url": job_url,
-                "description": f"**AI Analysis:**\n{ai_eval.get('reason', 'N/A')}\n\n**Snippet:**\n{desc}",
+                "description": f"**AI Analysis:**\n{analysis}\n\n**Snippet:**\n{desc}",
                 "color": color,
                 "fields": [
                     {"name": "Company", "value": self._clean_val(job_row.get('company'), 'Unknown'), "inline": True},
@@ -195,11 +228,12 @@ def run_scraper():
         title = row.get('title', 'Unknown')
         print(f"\nProcessing new job: {title}")
         
-        ai_eval = ai.evaluate_fit(title, str(row.get('description', '')))
+        ai_evals = ai.evaluate_fit(title, str(row.get('description', '')))
         
-        if discord.send_job_alert(row, ai_eval):
+        if discord.send_job_alert(row, ai_evals):
             db.mark_job_posted(job_url)
-            print(f"Sent to Discord (Score: {ai_eval.get('score', 0)})")
+            scores = ", ".join(f"{name}: {ev.get('score', 0)}" for name, ev in ai_evals.items())
+            print(f"Sent to Discord (Scores: {scores})")
             
             time.sleep(CONFIG['webhook_delay'])
             
