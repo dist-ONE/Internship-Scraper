@@ -12,7 +12,8 @@ CONFIG = {
     # Scraper Settings
     "search_terms": "internship software",
     "location": "Cluj-Napoca, Romania",
-    "platforms": ["linkedin", "indeed", "glassdoor"],
+    "indeed_country": "romania",
+    "platforms": ["linkedin", "indeed"],
     "max_results": 15,
     
     "candidate_profiles": {
@@ -202,7 +203,9 @@ def run_scraper():
             site_name=CONFIG['platforms'],
             search_term=CONFIG['search_terms'],
             location=CONFIG['location'],
-            results_wanted=CONFIG['max_results']
+            results_wanted=CONFIG['max_results'],
+            country_indeed=CONFIG['indeed_country'],
+            fetch_description=True
         )
     except Exception as e:
         print(f"Scraper error: {e}")
@@ -227,7 +230,10 @@ def run_scraper():
         title = row.get('title', 'Unknown')
         print(f"\nProcessing new job: {title}")
         
-        ai_evals = ai.evaluate_fit(title, str(row.get('description', '')))
+        description = row.get('description')
+        if pd.isna(description) or not description:
+            description = "Not available. Evaluate from the job title only."
+        ai_evals = ai.evaluate_fit(title, str(description))
         
         if discord.send_job_alert(row, ai_evals):
             db.mark_job_posted(job_url)
