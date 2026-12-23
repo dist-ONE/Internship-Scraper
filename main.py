@@ -133,6 +133,13 @@ class DiscordWebhook:
         return default if pd.isna(val) or not val else str(val)
 
     @staticmethod
+    def _format_posted_date(val) -> str:
+        date = pd.to_datetime(val, errors='coerce', utc=True)
+        if pd.isna(date):
+            return "Unknown"
+        return f"{date.strftime('%d %b %Y')} (<t:{int(date.timestamp())}:R>)"
+
+    @staticmethod
     def _score(evaluation: dict) -> int:
         try:
             return int(evaluation.get('score', 0))
@@ -154,15 +161,7 @@ class DiscordWebhook:
         if len(desc) > CONFIG['snippet_max_length']:
             desc = desc[:CONFIG['snippet_max_length']].rsplit(' ', 1)[0] + "..."
 
-        min_amt = self._clean_val(job_row.get('min_amount'), '')
-        max_amt = self._clean_val(job_row.get('max_amount'), '')
-        curr = self._clean_val(job_row.get('currency'), '').upper()
-        interval = self._clean_val(job_row.get('interval'), '')
-        
-        payment = "Not specified"
-        if min_amt and max_amt: payment = f"{min_amt} - {max_amt} {curr} {interval}".strip()
-        elif min_amt: payment = f"{min_amt} {curr} {interval}".strip()
-        elif max_amt: payment = f"{max_amt} {curr} {interval}".strip()
+        posted = self._format_posted_date(job_row.get('date_posted'))
 
         payload = {
             "embeds": [{
@@ -173,7 +172,7 @@ class DiscordWebhook:
                 "fields": [
                     {"name": "Company", "value": self._clean_val(job_row.get('company'), 'Unknown'), "inline": True},
                     {"name": "Location", "value": self._clean_val(job_row.get('location'), 'Unknown'), "inline": True},
-                    {"name": "Payment", "value": payment, "inline": True}
+                    {"name": "Posted", "value": posted, "inline": True}
                 ],
                 "footer": {"text": f"Source: {self._clean_val(job_row.get('site'), 'Unknown').capitalize()}"}
             }]
